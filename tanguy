@@ -1,0 +1,330 @@
+# api.py
+from typing import List, Optional
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel
+
+from doublage import (
+    TypeMaison,
+    TypeIsolant,
+    EpaisseurIsolant,
+    SystemeDoublage,
+    ModeMontage,
+    Niveau,
+    CoefficientsCalcul,
+    calc_doublage_maison,
+)
+
+app = FastAPI(
+    title="API Chiffrage Placo",
+    description="API de chiffrage doublage (Placo / Optima / isolant) pour maisons individuelles.",
+    version="0.1.0",
+)
+
+# CORS (pour que tu puisses appeler depuis un navigateur)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# ============================================================================
+# SCHEMAS D'ENTRÉE
+# ============================================================================
+
+class ContexteDoublageIn(BaseModel):
+    type_isolant: TypeIsolant
+    epaisseur_isolant: EpaisseurIsolant
+    systeme_doublage: SystemeDoublage
+    mode_montage: ModeMontage
+
+
+class NiveauInput(BaseModel):
+    nom: str
+    surface_plancher_m2: float
+    perimetre_murs_ext_ml: float
+    hsp_m: float
+    pourc_ouvertures: float
+
+
+class DoublageRequest(BaseModel):
+    type_maison: TypeMaison
+    contexte: ContexteDoublageIn
+    niveaux: List[NiveauInput]
+
+
+# ============================================================================
+# SCHEMAS DE SORTIE (simplifiés pour la démo)
+# ============================================================================
+
+class NiveauResultOut(BaseModel):
+    niveau: str
+    surface_nette_m2: float
+    surface_placo_m2: float
+    surface_isolant_m2: float
+    nb_plaques: int
+
+
+class DoublageResponse(BaseModel):
+    resume: str
+    type_maison: TypeMaison
+    niveaux: List[NiveauResultOut]
+
+
+# ============================================================================
+# HELPERS
+# ============================================================================
+
+def _build_coeffs_demo() -> CoefficientsCalcul:
+    """Pour l'essai, on utilise les coefficients par défaut."""
+    return CoefficientsCalcul()
+
+
+# ============================================================================
+# ENDPOINT CALCUL
+# ============================================================================
+
+@app.post("/doublage/calcul", response_model=DoublageResponse)
+def calcul_doublage(req: DoublageRequest) -> DoublageResponse:
+    coeffs = _build_coeffs_demo()
+
+    # Construction des objets métier
+    niveaux_metier: List[Niveau] = []
+    for n in req.niveaux:
+        niveaux_metier.append(
+            Niveau(
+                nom=n.nom,
+                surface_plancher_m2=n.surface_plancher_m2,
+                perimetre_murs_ext_ml=n.perimetre_murs_ext_ml,
+                hsp_m=n.hsp_m,
+                pourc_ouvertures=n.pourc_ouvertures,
+                type_isolant=req.contexte.type_isolant,
+                epaisseur_isolant=req.contexte.epaisseur_isolant,
+                systeme_doublage=req.contexte.systeme_doublage,
+                mode_montage=req.contexte.mode_montage,
+            )
+        )
+
+    resultat_global = calc_doublage_maison(
+        type_maison=req.type_maison,
+        niveaux=niveaux_metier,
+        coeffs=coeffs,
+    )
+
+    niveaux_out: List[NiveauResultOut] = []
+    for r in resultat_global.resultats_par_niveau:
+        niveaux_out.append(
+            NiveauResultOut(
+                niveau=r.niveau,
+                surface_nette_m2=r.surface_nette_m2,
+                surface_placo_m2=r.surface_placo_m2,
+                surface_isolant_m2=r.surface_isolant_m2,
+                nb_plaques=r.nb_plaques,
+            )
+        )
+
+    return DoublageResponse(
+        resume=resultat_global.afficher_resume(),
+        type_maison=req.type_maison,
+        niveaux=niveaux_out,
+    )
+
+
+# ============================================================================
+# PAGE DE DÉMO (HTML + JS)
+# ============================================================================
+
+@app.get("/demo", response_class=HTMLResponse)
+def demo_page():
+    html = """
+    <!DOCTYPE html>
+    <html lang="fr">
+    <head>
+        <meta charset="UTF-8" />
+        <title>Démo chiffrage doublage</title>
+        <style>
+            body { font-family: sans-serif; margin: 2rem; }
+            label { display: block; margin-top: 0.5rem; }
+            input, select, button { margin-top: 0.25rem; padding: 0.25rem; }
+            fieldset { margin-bottom: 1.5rem; }
+            pre { background: #f5f5f5; padding: 1rem; border-radius: 4px; }
+        </style>
+    </head>
+    <body>
+        <h1>Démo chiffrage doublage</h1>
+
+        <form id="form">
+            <fieldset>
+                <legend>Contexte maison</legend>
+                <label>
+                    Type de maison :
+                    <select id="type_maison">
+                        <option value="plain_pied">Plain-pied</option>
+                        <option value="R+1" selected>R+1</option>
+                        <option value="R+2">R+2</option>
+                    </select>
+                </label>
+            </fieldset>
+
+            <fieldset>
+                <legend>Contexte produit</legend>
+                <label>
+                    Type d'isolant :
+                    <select id="type_isolant">
+                        <option value="laine_de_verre" selected>Laine de verre</option>
+                        <option value="laine_de_roche">Laine de roche</option>
+                        <option value="polystyrene">Polystyrène</option>
+                        <option value="polyurethane">Polyuréthane</option>
+                    </select>
+                </label>
+                <label>
+                    Épaisseur isolant :
+                    <select id="epaisseur_isolant">
+                        <option value="100">100 mm</option>
+                        <option value="120" selected>120 mm</option>
+                        <option value="140">140 mm</option>
+                        <option value="160">160 mm</option>
+                    </select>
+                </label>
+                <label>
+                    Système doublage :
+                    <select id="systeme_doublage">
+                        <option value="optima_isover" selected>Optima Isover</option>
+                        <option value="doublage_metal">Doublage métallique</option>
+                        <option value="doublage_colle">Doublage collé</option>
+                    </select>
+                </label>
+                <label>
+                    Mode montage :
+                    <select id="mode_montage">
+                        <option value="simple_parement" selected>Simple parement</option>
+                        <option value="double_parement">Temps doublé</option>
+                        <option value="dos_a_dos">Dos à dos</option>
+                    </select>
+                </label>
+            </fieldset>
+
+            <fieldset>
+                <legend>Niveau 1 (Rez-de-chaussée)</legend>
+                <label>
+                    Surface plancher (m²) :
+                    <input type="number" id="n1_surface" value="100" step="0.1" />
+                </label>
+                <label>
+                    Périmètre murs extérieurs (ml) :
+                    <input type="number" id="n1_perimetre" value="40" step="0.1" />
+                </label>
+                <label>
+                    Hauteur sous plafond (m) :
+                    <input type="number" id="n1_hsp" value="2.5" step="0.01" />
+                </label>
+                <label>
+                    % ouvertures :
+                    <input type="number" id="n1_ouv" value="20" step="1" />
+                </label>
+            </fieldset>
+
+            <fieldset>
+                <legend>Niveau 2 (Étage, optionnel)</legend>
+                <label>
+                    Activer l'étage ?
+                    <input type="checkbox" id="n2_active" checked />
+                </label>
+                <label>
+                    Surface plancher (m²) :
+                    <input type="number" id="n2_surface" value="80" step="0.1" />
+                </label>
+                <label>
+                    Périmètre murs extérieurs (ml) :
+                    <input type="number" id="n2_perimetre" value="36" step="0.1" />
+                </label>
+                <label>
+                    Hauteur sous plafond (m) :
+                    <input type="number" id="n2_hsp" value="2.4" step="0.01" />
+                </label>
+                <label>
+                    % ouvertures :
+                    <input type="number" id="n2_ouv" value="15" step="1" />
+                </label>
+            </fieldset>
+
+            <button type="submit">Calculer</button>
+        </form>
+
+        <h2>Résultat</h2>
+        <pre id="result">Remplis le formulaire puis clique sur "Calculer".</pre>
+
+        <script>
+            const form = document.getElementById('form');
+            const resultPre = document.getElementById('result');
+
+            form.addEventListener('submit', async (e) => {
+                e.preventDefault();
+                
+                const type_maison = document.getElementById('type_maison').value;
+                const type_isolant = document.getElementById('type_isolant').value;
+                const epaisseur_isolant = parseInt(document.getElementById('epaisseur_isolant').value, 10);
+                const systeme_doublage = document.getElementById('systeme_doublage').value;
+                const mode_montage = document.getElementById('mode_montage').value;
+
+                const niveaux = [];
+
+                // Niveau 1
+                niveaux.push({
+                    nom: "Rez-de-chaussée",
+                    surface_plancher_m2: parseFloat(document.getElementById('n1_surface').value),
+                    perimetre_murs_ext_ml: parseFloat(document.getElementById('n1_perimetre').value),
+                    hsp_m: parseFloat(document.getElementById('n1_hsp').value),
+                    pourc_ouvertures: parseFloat(document.getElementById('n1_ouv').value),
+                });
+
+                // Niveau 2 optionnel
+                if (document.getElementById('n2_active').checked) {
+                    niveaux.push({
+                        nom: "Étage",
+                        surface_plancher_m2: parseFloat(document.getElementById('n2_surface').value),
+                        perimetre_murs_ext_ml: parseFloat(document.getElementById('n2_perimetre').value),
+                        hsp_m: parseFloat(document.getElementById('n2_hsp').value),
+                        pourc_ouvertures: parseFloat(document.getElementById('n2_ouv').value),
+                    });
+                }
+
+                const payload = {
+                    type_maison: type_maison,
+                    contexte: {
+                        type_isolant: type_isolant,
+                        epaisseur_isolant: epaisseur_isolant,
+                        systeme_doublage: systeme_doublage,
+                        mode_montage: mode_montage
+                    },
+                    niveaux: niveaux
+                };
+
+                try {
+                    const res = await fetch("/doublage/calcul", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify(payload),
+                    });
+
+                    if (!res.ok) {
+                        const txt = await res.text();
+                        resultPre.textContent = "Erreur " + res.status + " : " + txt;
+                        return;
+                    }
+
+                    const data = await res.json();
+                    resultPre.textContent = JSON.stringify(data, null, 2);
+                } catch (err) {
+                    resultPre.textContent = "Erreur réseau : " + err;
+                }
+            });
+        </script>
+    </body>
+    </html>
+    """
+    return HTMLResponse(content=html)
